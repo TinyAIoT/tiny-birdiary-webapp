@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TinyBirdiary - Bird Sightings</title>
+    <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+    <header>
+        <div class="header-content">
+            <h1>🐦 Tiny Birdiary</h1>
+            <p class="subtitle">Live bird sightings from Innsbruck!</p>
+        </div>
+        <div class="connection-status" id="connectionStatus">
+            <span class="status-dot"></span>
+            <span class="status-text">Connecting...</span>
+        </div>
+    </header>
+
+    <main>
+        <!-- Stats Bar -->
+        <section class="stats-bar" id="statsBar">
+            <div class="stat">
+                <span class="stat-value" id="totalSightings">-</span>
+                <span class="stat-label">Total Sightings</span>
+            </div>
+            <div class="stat">
+                <span class="stat-value" id="uniqueBirds">-</span>
+                <span class="stat-label">Bird Species</span>
+            </div>
+            <div class="stat">
+                <span class="stat-value" id="todaySightings">-</span>
+                <span class="stat-label">Today</span>
+            </div>
+        </section>
+
+        <!-- Filters -->
+        <section class="filters">
+            <div class="filter-group">
+                <label for="birdFilter">Bird Species</label>
+                <select id="birdFilter" onchange="applyFilters()">
+                    <option value="">All Birds</option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <label for="fromDate">From</label>
+                <input type="date" id="fromDate" onchange="applyFilters()">
+            </div>
+            <div class="filter-group">
+                <label for="toDate">To</label>
+                <input type="date" id="toDate" onchange="applyFilters()">
+            </div>
+            <div class="filter-group">
+                <label for="minConfidence">Min Confidence</label>
+                <div class="confidence-input">
+                    <input type="range" id="minConfidence" min="0" max="100" value="0" oninput="updateConfidenceLabel(this.value)" onchange="applyFilters()">
+                    <span id="confidenceLabel">0%</span>
+                </div>
+            </div>
+            <button class="btn btn-secondary" onclick="clearFilters()">Clear Filters</button>
+        </section>
+
+        <!-- Toast for notifications -->
+        <div class="toast-container" id="toastContainer"></div>
+
+        <!-- Sightings Gallery -->
+        <section class="gallery" id="gallery">
+            <div class="loading" id="loading">Loading sightings...</div>
+        </section>
+
+        <!-- Pagination -->
+        <section class="pagination" id="pagination"></section>
+    </main>
+
+    <!-- Modal for viewing details -->
+    <div class="modal" id="detailModal">
+        <div class="modal-content">
+            <button class="modal-close" onclick="closeModal()">&times;</button>
+            <div class="modal-body" id="modalBody"></div>
+        </div>
+    </div>
+
+    <footer>
+        <p>TinyBirdiary &copy; 2026 | <a href="/docs" target="_blank">API Docs</a></p>
+    </footer>
+
+    <script src="js/app.js"></script>
+</body>
+</html>
