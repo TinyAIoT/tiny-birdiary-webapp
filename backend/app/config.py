@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     default_box_id: str = "box_01"
     
     # GIF Settings
-    gif_frame_duration_ms: int = 200  # 5 fps
+    gif_frame_duration_ms: int = 50  # 20 fps
     
     @property
     def gif_path(self) -> Path:

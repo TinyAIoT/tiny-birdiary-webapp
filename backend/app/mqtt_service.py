@@ -2,9 +2,9 @@
 MQTT subscriber service for receiving bird images and classifications.
 
 Workflow:
-1. Classification arrives → finalize previous sighting → start new sighting
-2. Images arrive → add to current sighting
-3. Next classification → finalize, generate GIF, start new
+1. Images arrive → buffer them in memory
+2. Classification arrives → wait a short grace period for any straggler images
+3. After grace period → create sighting, save buffered images, generate GIF
 """
 
 import asyncio
@@ -32,17 +32,17 @@ class MQTTService:
     MQTT subscriber that receives bird classifications and images,
     stores them in the database, and generates GIFs.
     """
-    
-    # Timeout in seconds to auto-finalize a sighting after last image
-    SIGHTING_TIMEOUT = 6.0  # Slightly longer than max 5s to be safe
-    
+
+    # Seconds to wait after classification for straggler images
+    CLASSIFICATION_GRACE = 1.5
+
     def __init__(self):
         self.client: Optional[mqtt.Client] = None
-        self.current_sighting_id: Optional[int] = None
-        self.current_image_count: int = 0
+        self._image_buffer: list[bytes] = []
+        self._pending_classification: Optional[tuple] = None  # (bird_name, confidence, weight_g)
+        self._process_task: Optional[asyncio.Task] = None
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self._running = False
-        self._finalize_task: Optional[asyncio.Task] = None
     
     def _on_connect(self, client, userdata, flags, rc, properties=None):
         """Callback when connected to MQTT broker."""
@@ -83,10 +83,10 @@ class MQTTService:
         except Exception as e:
             logger.error(f"Error handling message: {e}")
     
-    def _parse_classification(self, raw: str) -> tuple[str, float | None]:
+    def _parse_classification(self, raw: str) -> tuple[str, float | None, float | None]:
         """
-        Parse classification payload in format 'species_name,confidence'.
-        Example: 'parus_major,0.9922' -> ('Parus Major', 0.9922)
+        Parse classification payload in format 'species_name,confidence,weight_g'.
+        Example: 'parus_major,0.9922,18.5' -> ('Parus Major', 0.9922, 18.5)
         """
         parts = raw.split(',')
         bird_name = parts[0].strip()
@@ -101,145 +101,134 @@ class MQTTService:
             except ValueError:
                 logger.warning(f"Could not parse confidence: {parts[1]}")
         
-        return bird_name, confidence
-    
-    def _cancel_finalize_timeout(self) -> None:
-        """Cancel any pending finalize timeout."""
-        if self._finalize_task and not self._finalize_task.done():
-            self._finalize_task.cancel()
-            self._finalize_task = None
-    
-    def _schedule_finalize_timeout(self) -> None:
-        """Schedule automatic finalization after timeout."""
-        self._cancel_finalize_timeout()
-        
-        # Capture current sighting ID for the timeout callback
-        sighting_id_to_finalize = self.current_sighting_id
-        
-        async def finalize_after_timeout():
+        weight_g = None
+        if len(parts) > 2:
             try:
-                await asyncio.sleep(self.SIGHTING_TIMEOUT)
-                if self.current_sighting_id == sighting_id_to_finalize and sighting_id_to_finalize is not None:
-                    logger.info(f"Auto-finalizing sighting {sighting_id_to_finalize} after timeout")
-                    # Clear immediately to prevent race conditions
-                    self.current_sighting_id = None
-                    self.current_image_count = 0
-                    await self._finalize_sighting(sighting_id_to_finalize)
-            except asyncio.CancelledError:
-                pass  # Timeout was cancelled, another classification arrived
+                weight_g = float(parts[2].strip())
+            except ValueError:
+                logger.warning(f"Could not parse weight: {parts[2]}")
         
-        self._finalize_task = asyncio.create_task(finalize_after_timeout())
+        return bird_name, confidence, weight_g
     
     async def _handle_classification(self, payload: bytes) -> None:
         """
         Handle incoming bird classification.
-        Parses format: 'species_name,confidence' (e.g., 'parus_major,0.9922')
-        Finalizes previous sighting and starts a new one.
+        Stores the classification and schedules processing after a short grace
+        period so any straggler images that arrive just after the classification
+        are still included.
         """
         try:
             raw = payload.decode(errors='ignore').strip()
             if not raw:
                 logger.warning("Received empty classification")
                 return
-            
-            bird_name, confidence = self._parse_classification(raw)
-            logger.info(f"Received classification: {bird_name} (confidence: {confidence})")
-            
-            # Cancel any pending timeout and finalize previous sighting if exists
-            self._cancel_finalize_timeout()
-            sighting_to_finalize = self.current_sighting_id
-            # Clear immediately to prevent late images from attaching to old sighting
-            self.current_sighting_id = None
-            self.current_image_count = 0
-            
-            if sighting_to_finalize is not None:
-                await self._finalize_sighting(sighting_to_finalize)
-            
-            # Create new sighting
+
+            bird_name, confidence, weight_g = self._parse_classification(raw)
+            logger.info(
+                f"Received classification: {bird_name} "
+                f"(confidence: {confidence}, weight: {weight_g}g) — "
+                f"waiting {self.CLASSIFICATION_GRACE}s for straggler images"
+            )
+
+            # Store pending classification (overwrite if a new one arrives)
+            self._pending_classification = (bird_name, confidence, weight_g)
+
+            # Cancel any previously scheduled processing task
+            if self._process_task and not self._process_task.done():
+                self._process_task.cancel()
+
+            self._process_task = asyncio.create_task(self._process_after_grace())
+
+        except Exception as e:
+            logger.error(f"Error handling classification: {e}")
+
+    async def _process_after_grace(self) -> None:
+        """Wait for the grace period then create and finalize the sighting."""
+        try:
+            await asyncio.sleep(self.CLASSIFICATION_GRACE)
+
+            if self._pending_classification is None:
+                return
+
+            bird_name, confidence, weight_g = self._pending_classification
+            self._pending_classification = None
+
+            if not self._image_buffer:
+                logger.warning("Grace period elapsed but no buffered images — skipping sighting")
+                return
+
+            # Snapshot and clear the buffer
+            image_payloads = self._image_buffer
+            self._image_buffer = []
+
+            logger.info(f"Processing sighting: {bird_name} with {len(image_payloads)} image(s)")
+
+            # Create sighting
             async with async_session_maker() as session:
                 sighting = BirdSighting(
                     bird_name=bird_name,
                     confidence=confidence,
+                    weight_g=weight_g,
                     captured_at=datetime.now(),
                     box_id=settings.default_box_id,
-                    image_count=0
+                    image_count=len(image_payloads)
                 )
                 session.add(sighting)
                 await session.commit()
                 await session.refresh(sighting)
-                
-                self.current_sighting_id = sighting.id
-                self.current_image_count = 0
-                
-                logger.info(f"Started new sighting: id={sighting.id}, bird={bird_name}")
-                
+
+                sighting_id = sighting.id
+                logger.info(f"Created sighting: id={sighting_id}, bird={bird_name}")
+
+                # Save buffered images
+                for seq_num, img_payload in enumerate(image_payloads, start=1):
+                    image_path = get_image_path(sighting_id, seq_num)
+                    image_path.parent.mkdir(parents=True, exist_ok=True)
+                    with open(image_path, 'wb') as f:
+                        f.write(img_payload)
+
+                    image = SightingImage(
+                        sighting_id=sighting_id,
+                        sequence_num=seq_num,
+                        image_path=str(image_path),
+                        created_at=datetime.now()
+                    )
+                    session.add(image)
+
+                await session.commit()
+
                 # Notify WebSocket clients
                 await ws_manager.send_new_sighting(
-                    sighting_id=sighting.id,
+                    sighting_id=sighting_id,
                     bird_name=bird_name,
                     box_id=sighting.box_id,
                     captured_at=sighting.captured_at.isoformat(),
-                    confidence=confidence
+                    confidence=confidence,
+                    weight_g=weight_g
                 )
-                
-                # Start timeout for auto-finalization
-                self._schedule_finalize_timeout()
-                
+
+            await self._finalize_sighting(sighting_id)
+
+        except asyncio.CancelledError:
+            pass  # A newer classification replaced this one
         except Exception as e:
-            logger.error(f"Error handling classification: {e}")
+            logger.error(f"Error processing sighting after grace period: {e}")
     
     async def _handle_image(self, payload: bytes) -> None:
         """
         Handle incoming image.
-        Saves to filesystem and database.
+        Buffers the image payload until the classification arrives.
         """
         try:
-            if self.current_sighting_id is None:
-                logger.warning("Received image but no active sighting")
-                return
-            
-            self.current_image_count += 1
-            seq_num = self.current_image_count
-            
-            # Save image to filesystem
-            image_path = get_image_path(self.current_sighting_id, seq_num)
-            image_path.parent.mkdir(parents=True, exist_ok=True)
-            
-            with open(image_path, 'wb') as f:
-                f.write(payload)
-            
-            # Save to database
-            async with async_session_maker() as session:
-                image = SightingImage(
-                    sighting_id=self.current_sighting_id,
-                    sequence_num=seq_num,
-                    image_path=str(image_path),
-                    created_at=datetime.now()
-                )
-                session.add(image)
-                
-                # Update image count on sighting
-                result = await session.execute(
-                    select(BirdSighting).where(BirdSighting.id == self.current_sighting_id)
-                )
-                sighting = result.scalar_one_or_none()
-                if sighting:
-                    sighting.image_count = seq_num
-                
-                await session.commit()
-            
-            logger.info(f"Saved image {seq_num} for sighting {self.current_sighting_id}")
-            
-            # Reset the finalize timeout after each image
-            self._schedule_finalize_timeout()
-            
+            self._image_buffer.append(payload)
+            logger.info(f"Buffered image #{len(self._image_buffer)}")
         except Exception as e:
             logger.error(f"Error handling image: {e}")
     
     async def _finalize_sighting(self, sighting_id: int) -> None:
         """
-        Finalize a sighting by generating a GIF.
-        
+        Finalize a sighting by generating a GIF from its saved images.
+
         Args:
             sighting_id: The ID of the sighting to finalize
         """
@@ -320,15 +309,19 @@ class MQTTService:
     async def stop(self) -> None:
         """Stop the MQTT subscriber service."""
         self._running = False
-        
-        # Cancel any pending timeout
-        self._cancel_finalize_timeout()
-        
-        # Finalize any pending sighting
-        if self.current_sighting_id is not None:
-            await self._finalize_sighting()
-            self.current_sighting_id = None
-        
+
+        # Cancel any pending processing task
+        if self._process_task and not self._process_task.done():
+            self._process_task.cancel()
+
+        if self._image_buffer or self._pending_classification:
+            logger.warning(
+                f"Stopping with {len(self._image_buffer)} buffered image(s) "
+                f"and pending classification {self._pending_classification} — discarding"
+            )
+            self._image_buffer = []
+            self._pending_classification = None
+
         if self.client:
             self.client.loop_stop()
             self.client.disconnect()

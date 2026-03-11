@@ -35,6 +35,7 @@ class BirdSightingBase(BaseModel):
     """Base schema for bird sightings."""
     bird_name: str
     confidence: Optional[float] = None
+    weight_g: Optional[float] = None
     box_id: str = "box_01"
 
 

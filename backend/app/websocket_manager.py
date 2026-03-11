@@ -66,6 +66,7 @@ class WebSocketManager:
         box_id: str,
         captured_at: str,
         confidence: float = None,
+        weight_g: float = None,
         gif_path: str = None
     ) -> None:
         """
@@ -77,6 +78,7 @@ class WebSocketManager:
             box_id: Birdhouse identifier
             captured_at: Timestamp string
             confidence: Classification confidence (0-1)
+            weight_g: Bird weight in grams
             gif_path: Path to the GIF (if complete)
         """
         await self.broadcast("new_sighting", {
@@ -85,6 +87,7 @@ class WebSocketManager:
             "box_id": box_id,
             "captured_at": captured_at,
             "confidence": confidence,
+            "weight_g": weight_g,
             "gif_path": gif_path
         })
     

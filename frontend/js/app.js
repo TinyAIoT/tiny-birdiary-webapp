@@ -37,7 +37,7 @@ document.addEventListener('DOMContentLoaded', () => {
 // =============================================================================
 
 async function apiGet(endpoint, params = {}) {
-    const url = new URL(API_BASE + endpoint);
+    const url = new URL(API_BASE + endpoint, window.location.origin);
     Object.entries(params).forEach(([key, value]) => {
         if (value) url.searchParams.append(key, value);
     });
@@ -165,6 +165,7 @@ function createSightingCard(sighting, isNew = false) {
             <div class="card-meta">
                 <span>📅 ${dateStr} at ${timeStr}</span>
                 <span class="image-count">📷 ${sighting.image_count} frames</span>
+                ${sighting.weight_g != null ? `<span class="weight-badge">⚖️ ${sighting.weight_g.toFixed(1)} g</span>` : ''}
             </div>
         </div>
     `;
@@ -272,7 +273,8 @@ async function showSightingDetail(sightingId) {
             <div class="modal-details">
                 <h2>${escapeHtml(sighting.bird_name)} ${sighting.confidence ? `<span class="confidence-badge large">${Math.round(sighting.confidence * 100)}%</span>` : ''}</h2>
                 <p>📅 ${dateStr} at ${timeStr}</p>
-                <p> ${sighting.image_count} frames captured</p>
+                <p>📷 ${sighting.image_count} frames captured</p>
+                ${sighting.weight_g != null ? `<p>⚖️ Weight: <strong>${sighting.weight_g.toFixed(1)} g</strong></p>` : ''}
                 ${thumbnailsHtml}
                 <div class="modal-actions">
                     <button class="btn btn-danger" onclick="deleteSighting(${sightingId})">🗑️ Delete Sighting</button>
@@ -448,6 +450,7 @@ function addNewSightingCard(data) {
         id: data.sighting_id,
         bird_name: data.bird_name,
         confidence: data.confidence,
+        weight_g: data.weight_g,
         box_id: data.box_id,
         captured_at: data.captured_at,
         image_count: 0,

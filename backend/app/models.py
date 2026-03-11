@@ -21,6 +21,7 @@ class BirdSighting(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     bird_name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     confidence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    weight_g: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     captured_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
     box_id: Mapped[str] = mapped_column(String(50), nullable=False, default="box_01", index=True)
     gif_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
